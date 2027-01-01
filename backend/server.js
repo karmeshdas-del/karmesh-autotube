@@ -23,7 +23,7 @@ app.use(cors({
   methods: ['GET', 'POST', 'OPTIONS']
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 
 if (!fs.existsSync('uploads')) {
   fs.mkdirSync('uploads');
@@ -48,7 +48,6 @@ const scopes = [
   'https://www.googleapis.com/auth/youtube.readonly'
 ];
 
-// Log every incoming request
 app.use((req, res, next) => {
   console.log(`[REQUEST] ${req.method} ${req.path}`);
   next();
@@ -82,7 +81,7 @@ app.get('/auth/google/callback', async (req, res) => {
     const { code, state } = req.query;
 
     if (!code || !state || !pendingStates.has(state)) {
-      return res.status(400).send('Invalid authorization request');
+      return res.status(400).send('Invalid Google authorization request');
     }
 
     pendingStates.delete(state);
@@ -133,16 +132,136 @@ app.get('/api/youtube/status', async (req, res) => {
   }
 });
 
-// Upload route with detailed tracking
+// AI CONTENT GENERATOR
+app.post('/api/ai/generate', async (req, res) => {
+  try {
+    const session = getSession(req);
+
+    if (!session) {
+      return res.status(401).json({
+        error: 'Connect your YouTube channel first.'
+      });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return res.status(500).json({
+        error: 'Gemini API key is missing in Render.'
+      });
+    }
+
+    const topic = String(req.body.topic || '').trim();
+    const language = String(req.body.language || 'Hindi').trim();
+    const type = String(req.body.type || 'YouTube Shorts').trim();
+
+    if (!topic || topic.length > 1000) {
+      return res.status(400).json({
+        error: 'Enter a topic (maximum 1000 characters).'
+      });
+    }
+
+    console.log('[AI] Generating content for:', topic);
+
+    const prompt = `
+You are an expert YouTube SEO content assistant.
+
+Create YouTube metadata for this video.
+
+Video topic: ${topic}
+Video format: ${type}
+Output language: ${language}
+
+Return ONLY valid JSON with exactly these fields:
+{
+  "titles": ["5 different engaging titles"],
+  "description": "A useful YouTube description",
+  "tags": ["15 relevant search tags"],
+  "hashtags": ["10 relevant hashtags"]
+}
+
+Rules:
+- Titles must be accurate and not misleading.
+- Description should be natural and useful.
+- Tags must be relevant to the topic.
+- Hashtags must begin with #.
+- Do not invent facts about the video.
+- Do not include markdown fences.
+`;
+
+    const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: JSON.stringify({
+          contents: [{
+            parts: [{ text: prompt }]
+          }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.7
+          }
+        })
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      console.error('[GEMINI ERROR]', data);
+      return res.status(response.status).json({
+        error: data.error?.message || 'Gemini API request failed.'
+      });
+    }
+
+    const generatedText =
+      data.candidates?.[0]?.content?.parts
+        ?.map(part => part.text || '')
+        .join('');
+
+    if (!generatedText) {
+      return res.status(500).json({
+        error: 'Gemini returned an empty response.'
+      });
+    }
+
+    const result = JSON.parse(generatedText);
+
+    console.log('[AI] Content generated successfully');
+
+    res.json({
+      ok: true,
+      ...result
+    });
+
+  } catch (error) {
+    console.error('[AI GENERATION ERROR]', error);
+
+    res.status(500).json({
+      error: error.message || 'AI generation failed.'
+    });
+  }
+});
+
+// YOUTUBE VIDEO UPLOAD
 app.post(
   '/api/youtube/upload',
   (req, res, next) => {
     console.log('[UPLOAD 1] Upload request received');
-    console.log('[UPLOAD 2] Content length:', req.headers['content-length'] || 'unknown');
+    console.log(
+      '[UPLOAD 2] Content length:',
+      req.headers['content-length'] || 'unknown'
+    );
     next();
   },
   (req, res, next) => {
-    upload.single('video')(req, res, (error) => {
+    upload.single('video')(req, res, error => {
       if (error) {
         console.error('[UPLOAD MULTER ERROR]', error.message);
         return res.status(400).json({
@@ -222,7 +341,10 @@ app.post(
 
     } catch (error) {
       console.error('[UPLOAD YOUTUBE ERROR]', error.message);
-      console.error('[UPLOAD ERROR DETAILS]', error.response?.data || 'No extra details');
+      console.error(
+        '[UPLOAD ERROR DETAILS]',
+        error.response?.data || 'No extra details'
+      );
 
       res.status(500).json({
         error: error.response?.data?.error?.message ||

@@ -1,11 +1,12 @@
 
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
 
 const DEFAULT_BACKEND = "https://karmesh-autotube.onrender.com";
 
 let backend = localStorage.getItem("autotube_backend") || DEFAULT_BACKEND;
 let sessionId = localStorage.getItem("autotube_session") || "";
 let selectedFile = null;
+let isUploading = false;
 
 function toast(message) {
   const box = $("toast");
@@ -14,7 +15,7 @@ function toast(message) {
     box.style.display = "block";
     setTimeout(() => {
       box.style.display = "none";
-    }, 3500);
+    }, 5000);
   } else {
     alert(message);
   }
@@ -25,41 +26,38 @@ function getBackend() {
 }
 
 function setStatus(connected, channelTitle = "") {
-  const status = $("status");
-  if (status) {
-    status.textContent = connected
-      ? "Connected: " + channelTitle
-      : "Not connected";
-  }
+  $("status").textContent = connected
+    ? "Connected: " + channelTitle
+    : "Not connected";
 
-  const uploadButton = $("upload");
-  if (uploadButton) {
-    uploadButton.disabled = !connected || !selectedFile;
-  }
+  updateUploadButton();
+}
+
+function updateUploadButton() {
+  $("upload").disabled =
+    isUploading || !sessionId || !selectedFile;
 }
 
 function saveBackend() {
-  const field = $("backend");
-  const value = field.value.trim().replace(/\/+$/, "");
+  const value = $("backend").value.trim().replace(/\/+$/, "");
 
-  if (!value.startsWith("https://")) {
+  try {
+    const url = new URL(value);
+
+    if (url.protocol !== "https:") {
+      throw new Error("HTTPS required");
+    }
+
+    backend = value;
+    localStorage.setItem("autotube_backend", backend);
+    toast("Backend URL saved!");
+    checkConnection();
+  } catch (error) {
     toast("Please enter a valid HTTPS Backend URL.");
-    return;
   }
-
-  backend = value;
-  localStorage.setItem("autotube_backend", backend);
-  field.value = backend;
-  toast("Backend URL saved!");
-  checkConnection();
 }
 
 function connectYouTube() {
-  if (!backend) {
-    toast("Backend URL missing.");
-    return;
-  }
-
   window.location.href = getBackend() + "/auth/google";
 }
 
@@ -73,9 +71,11 @@ async function checkConnection() {
     const response = await fetch(
       getBackend() + "/api/youtube/status",
       {
+        method: "GET",
         headers: {
           "x-autotube-session": sessionId
-        }
+        },
+        cache: "no-store"
       }
     );
 
@@ -83,101 +83,166 @@ async function checkConnection() {
 
     if (response.ok && data.connected) {
       setStatus(true, data.channelTitle || "YouTube");
-      return;
+    } else {
+      setStatus(false);
     }
-
-    setStatus(false);
-    toast("YouTube session expired. Please connect again.");
   } catch (error) {
-    console.error(error);
+    console.error("Connection check:", error);
     setStatus(false);
-    toast("Cannot reach backend. Please try again.");
+    toast("Backend connection check failed.");
   }
 }
 
 function handleGoogleCallback() {
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(location.search);
   const newSession = params.get("session");
-  const result = params.get("youtube");
 
-  if (result === "connected" && newSession) {
+  if (params.get("youtube") === "connected" && newSession) {
     sessionId = newSession;
     localStorage.setItem("autotube_session", sessionId);
 
-    window.history.replaceState(
+    history.replaceState(
       {},
       document.title,
-      window.location.pathname
+      location.pathname
     );
 
-    toast("Google account connected!");
+    toast("YouTube connected successfully!");
   }
 }
 
-async function uploadVideo() {
+function uploadVideo() {
+  if (isUploading) return;
+
   if (!sessionId) {
     toast("Please connect YouTube first.");
     return;
   }
 
   if (!selectedFile) {
-    toast("Please choose a video first.");
+    toast("Please select a video first.");
+    return;
+  }
+
+  const title = $("title").value.trim();
+
+  if (!title) {
+    toast("Please enter a video title.");
+    $("title").focus();
     return;
   }
 
   const formData = new FormData();
+
   formData.append("video", selectedFile);
-  formData.append("title", $("title").value.trim() || "Untitled");
+  formData.append("title", title);
   formData.append("description", $("description").value);
   formData.append("tags", $("tags").value);
   formData.append("privacyStatus", $("visibility").value);
 
   const button = $("upload");
-  button.disabled = true;
-  button.textContent = "Uploading...";
+  const message = $("message");
 
-  $("message").textContent = "Uploading your video. Please wait...";
+  const xhr = new XMLHttpRequest();
 
-  try {
-    const response = await fetch(
-      getBackend() + "/api/youtube/upload",
-      {
-        method: "POST",
-        headers: {
-          "x-autotube-session": sessionId
-        },
-        body: formData
-      }
-    );
+  isUploading = true;
+  updateUploadButton();
 
-    const data = await response.json();
+  button.textContent = "Uploading 0%...";
+  message.textContent = "Connecting to backend...";
 
-    if (!response.ok) {
-      throw new Error(data.error || "Upload failed");
+  xhr.open("POST", getBackend() + "/api/youtube/upload", true);
+
+  xhr.timeout = 180000;
+
+  xhr.setRequestHeader("x-autotube-session", sessionId);
+
+  xhr.upload.onprogress = event => {
+    if (event.lengthComputable) {
+      const percent = Math.round(
+        (event.loaded / event.total) * 100
+      );
+
+      button.textContent = "Uploading " + percent + "%...";
+      message.textContent =
+        "Sending video to backend: " + percent + "%";
+    }
+  };
+
+  xhr.upload.onload = () => {
+    button.textContent = "Processing on YouTube...";
+    message.textContent =
+      "Video sent. Waiting for YouTube to process it...";
+  };
+
+  xhr.onload = () => {
+    let data;
+
+    try {
+      data = JSON.parse(xhr.responseText);
+    } catch (error) {
+      finish("Server returned an invalid response.");
+      return;
     }
 
-    $("message").textContent = "Video uploaded successfully! ";
+    if (xhr.status >= 200 && xhr.status < 300 && data.ok) {
+      message.textContent = "Video uploaded successfully!";
 
-    const link = document.createElement("a");
-    link.href = data.url;
-    link.textContent = "Open uploaded YouTube video";
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    $("message").appendChild(link);
+      const link = document.createElement("a");
+      link.href = data.url;
+      link.textContent = "Open uploaded YouTube video";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
 
-    toast("Upload completed!");
+      message.appendChild(document.createTextNode(" "));
+      message.appendChild(link);
 
-    selectedFile = null;
-    $("video").value = "";
-    $("filename").textContent = "No video selected";
-    $("count").textContent = "0 videos";
-  } catch (error) {
-    $("message").textContent = error.message;
-    toast(error.message);
-  } finally {
-    button.textContent = "Upload video";
-    button.disabled = !sessionId || !selectedFile;
-  }
+      toast("YouTube upload successful!");
+
+      selectedFile = null;
+      $("video").value = "";
+      $("filename").textContent = "No video selected";
+      $("count").textContent = "0 videos";
+    } else {
+      finish(
+        "Upload failed: " +
+        (data.error || "HTTP " + xhr.status)
+      );
+      return;
+    }
+
+    resetButton();
+  };
+
+  xhr.onerror = () => {
+    finish(
+      "Network/CORS error. Browser could not complete the request. Check Render logs."
+    );
+  };
+
+  xhr.ontimeout = () => {
+    finish(
+      "Upload timed out after 3 minutes. Check Render logs before retrying."
+    );
+  };
+
+  xhr.onabort = () => {
+    finish("Upload was cancelled.");
+  };
+
+  xhr.send(formData);
+}
+
+function finish(errorMessage) {
+  $("message").textContent = errorMessage;
+  toast(errorMessage);
+  resetButton();
+}
+
+function resetButton() {
+  isUploading = false;
+  $("upload").textContent = "Upload video";
+  updateUploadButton();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -187,16 +252,18 @@ document.addEventListener("DOMContentLoaded", () => {
   $("connect").addEventListener("click", connectYouTube);
   $("upload").addEventListener("click", uploadVideo);
 
-  $("video").addEventListener("change", (event) => {
+  $("video").addEventListener("change", event => {
     selectedFile = event.target.files[0] || null;
 
     $("filename").textContent = selectedFile
       ? selectedFile.name
       : "No video selected";
 
-    $("count").textContent = selectedFile ? "1 video" : "0 videos";
+    $("count").textContent = selectedFile
+      ? "1 video"
+      : "0 videos";
 
-    $("upload").disabled = !sessionId || !selectedFile;
+    updateUploadButton();
   });
 
   handleGoogleCallback();

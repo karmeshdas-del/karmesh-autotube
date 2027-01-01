@@ -1,11 +1,124 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karmesh AutoTube</title><link rel="stylesheet" href="style.css"></head>
-<body><aside class="sidebar"><h2><b>K</b> Karmesh AutoTube</h2><p>CREATOR WORKSPACE</p><a href="#home">▦ Overview</a><a href="#upload">↑ Upload Shorts</a><a href="#library">▤ Video Library</a><a href="#settings">⚙ Settings</a><small>Workspace ready · v1.0</small></aside>
-<main id="home"><header><span>YOUR CREATOR WORKSPACE</span><h1>Dashboard</h1></header>
-<section class="hero"><div><small>WELCOME BACK</small><h2>Let's grow your channel.</h2><p>Prepare, manage and publish YouTube Shorts from one place.</p></div><button id="connect">▶ Connect YouTube</button></section>
-<section class="stats"><article><small>CHANNEL CONNECTION</small><h2 id="status">Not connected</h2><p>Connect your Google account</p></article><article><small>READY TO UPLOAD</small><h2 id="count">0 videos</h2><p>Selected in this session</p></article><article><small>UPLOAD METHOD</small><h2>Manual approval</h2><p>You approve before publishing</p></article></section>
-<div class="columns"><section class="panel" id="upload"><small>PUBLISH CONTENT</small><h2>Upload a Short</h2><label class="drop" for="video">＋<b>Choose a video to upload</b><small>MP4, MOV or WebM · Vertical video recommended</small><em id="filename">No video selected</em></label><input id="video" type="file" accept="video/*" hidden>
-<label>Video title<input id="title" maxlength="100" placeholder="Write an engaging title"></label><label>Visibility<select id="visibility"><option value="private">Private (recommended for testing)</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label><label>Description<textarea id="description" rows="4" placeholder="Add a description and hashtags..."></textarea></label><label>Tags<input id="tags" placeholder="shorts, vlog, entertainment"></label><button id="upload" disabled>Upload video</button><p id="message">Connect YouTube before publishing.</p></section>
-<section class="panel"><small>GETTING STARTED</small><h2>Setup checklist</h2><p>✓ Create your dashboard</p><p>② Deploy the backend</p><p>③ Connect your channel</p><div class="notice"><b>Why is backend needed?</b><p>GitHub Pages hosts the dashboard only. A secure backend handles Google sign-in and video uploads. Never put your Client Secret in this website.</p></div></section></div>
-<section class="panel" id="library"><small>YOUR CONTENT</small><h2>Recent uploads</h2><p>No uploads yet. Activity will appear after the backend is connected.</p></section>
-<section class="panel" id="settings"><small>CONFIGURATION</small><h2>Connection settings</h2><label>Backend URL<input id="backend" placeholder="https://your-backend.example.com"></label><button class="secondary" id="save">Save backend URL</button></section><footer>© 2027 Karmesh AutoTube</footer></main><div id="toast"></div><script src="script.js"></script></body></html>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Karmesh AutoTube</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="header">
+  <h2>🅺 Karmesh AutoTube</h2>
+  <p>CREATOR WORKSPACE</p>
+</header>
+
+<main id="home">
+
+  <section class="hero">
+    <h4>YOUR CREATOR WORKSPACE</h4>
+    <h1>Dashboard</h1>
+    <div class="panel">
+      <small>WELCOME BACK</small>
+      <h2>Let's grow your channel.</h2>
+      <p>Prepare, manage and publish YouTube Shorts from one place.</p>
+      <button id="connect">▶ Connect YouTube</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <small>CHANNEL CONNECTION</small>
+    <h2 id="status">Not connected</h2>
+    <p>Connect your Google account</p>
+  </section>
+
+  <section class="panel">
+    <small>READY TO UPLOAD</small>
+    <h2 id="count">0 videos</h2>
+    <p>Selected in this session</p>
+  </section>
+
+  <section class="panel">
+    <small>UPLOAD METHOD</small>
+    <h2>Manual approval</h2>
+    <p>You approve before publishing</p>
+  </section>
+
+  <section class="panel" id="uploadSection">
+    <h2>Upload a Short</h2>
+
+    <label for="video">Choose a video to upload</label>
+    <input
+      type="file"
+      id="video"
+      accept="video/mp4,video/quicktime,video/webm"
+    >
+
+    <p id="filename">No video selected</p>
+
+    <label for="title">Video title</label>
+    <input
+      type="text"
+      id="title"
+      placeholder="Write an engaging title"
+      maxlength="100"
+    >
+
+    <label for="visibility">Visibility</label>
+    <select id="visibility">
+      <option value="private">Private</option>
+      <option value="unlisted">Unlisted</option>
+      <option value="public">Public</option>
+    </select>
+
+    <label for="description">Description</label>
+    <textarea
+      id="description"
+      rows="4"
+      placeholder="Add a description"
+    ></textarea>
+
+    <label for="tags">Tags</label>
+    <input
+      type="text"
+      id="tags"
+      placeholder="shorts, vlog, entertainment"
+    >
+
+    <button id="upload" disabled>Upload video</button>
+
+    <p id="message">Connect YouTube before publishing.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Setup checklist</h2>
+    <p>✓ Backend deployed</p>
+    <p>✓ YouTube connection available</p>
+    <p>✓ Upload dashboard ready</p>
+  </section>
+
+  <section class="panel">
+    <h2>Recent uploads</h2>
+    <p id="recentUploads">No uploads yet.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Configuration</h2>
+    <label for="backend">Backend URL</label>
+    <input
+      type="url"
+      id="backend"
+      placeholder="https://your-backend.onrender.com"
+    >
+    <button id="save">Save Backend URL</button>
+  </section>
+
+</main>
+
+<div id="toast" style="display:none;"></div>
+
+<script src="script.js"></script>
+
+</body>
+</html>

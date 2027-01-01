@@ -3,14 +3,30 @@ require('dotenv').config();
 
 const express = require('express');
 const cors = require('cors');
-const session = require('express-session');
 const multer = require('multer');
 const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { google } = require('googleapis');
 
 const app = express();
-
 app.set('trust proxy', 1);
+
+const FRONTEND_URL = (process.env.FRONTEND_URL || '')
+  .replace(/\/+$/, '');
+
+const FRONTEND_ORIGIN = FRONTEND_URL
+  ? new URL(FRONTEND_URL).origin
+  : '';
+
+app.use(cors({
+  origin: FRONTEND_ORIGIN,
+  credentials: false,
+  allowedHeaders: ['Content-Type', 'x-autotube-session'],
+  methods: ['GET', 'POST', 'OPTIONS']
+}));
+
+app.use(express.json());
 
 if (!fs.existsSync('uploads')) {
   fs.mkdirSync('uploads');
@@ -20,24 +36,6 @@ const upload = multer({
   dest: 'uploads/',
   limits: { fileSize: 256 * 1024 * 1024 }
 });
-
-app.use(cors({
-  origin: process.env.FRONTEND_URL,
-  credentials: true
-}));
-
-app.use(express.json());
-
-app.use(session({
-  secret: process.env.SESSION_SECRET,
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'none'
-  }
-}));
 
 const oauth = new google.auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,
@@ -50,58 +48,71 @@ const scopes = [
   'https://www.googleapis.com/auth/youtube.readonly'
 ];
 
+// Temporary in-memory session storage
+const sessions = new Map();
+const pendingStates = new Set();
+
+function getSession(req) {
+  const id = req.get('x-autotube-session');
+  if (!id) return null;
+  return sessions.get(id) || null;
+}
+
 app.get('/', (req, res) => {
-  res.json({
-    app: 'Karmesh AutoTube',
-    ok: true
-  });
+  res.json({ app: 'Karmesh AutoTube', ok: true });
 });
 
-// Google Login: both URLs supported
 app.get(['/auth/google', '/auth/youtube'], (req, res) => {
+  const state = crypto.randomBytes(24).toString('hex');
+  pendingStates.add(state);
+
   const url = oauth.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
-    scope: scopes
+    scope: scopes,
+    state
   });
 
   res.redirect(url);
 });
 
-// Google OAuth callback
 app.get('/auth/google/callback', async (req, res) => {
   try {
-    if (!req.query.code) {
-      return res.status(400).send('Google authorization code missing');
+    const { code, state } = req.query;
+
+    if (!code || !state || !pendingStates.has(state)) {
+      return res.status(400).send('Invalid Google authorization request.');
     }
 
-    const { tokens } = await oauth.getToken(req.query.code);
+    pendingStates.delete(state);
 
-    req.session.tokens = tokens;
+    const { tokens } = await oauth.getToken(code);
+    const sessionId = crypto.randomBytes(32).toString('hex');
 
-    req.session.save((err) => {
-      if (err) {
-        console.error(err);
-        return res.status(500).send('Session save failed');
-      }
-
-      res.redirect(process.env.FRONTEND_URL + '/?youtube=connected');
+    sessions.set(sessionId, {
+      tokens,
+      createdAt: Date.now()
     });
+
+    res.redirect(
+      `${FRONTEND_URL}/?youtube=connected&session=${sessionId}`
+    );
   } catch (error) {
     console.error('Google authorization error:', error);
-    res.status(500).send('Google authorization failed');
+    res.status(500).send('Google authorization failed. Check Render logs.');
   }
 });
 
-// YouTube connection status
 app.get('/api/youtube/status', async (req, res) => {
-  if (!req.session.tokens) {
+  const session = getSession(req);
+
+  if (!session) {
     return res.json({ connected: false });
   }
 
-  oauth.setCredentials(req.session.tokens);
-
   try {
+    oauth.setCredentials(session.tokens);
+
     const result = await google.youtube({
       version: 'v3',
       auth: oauth
@@ -110,10 +121,12 @@ app.get('/api/youtube/status', async (req, res) => {
       mine: true
     });
 
+    const updatedTokens = oauth.credentials;
+    session.tokens = updatedTokens;
+
     res.json({
       connected: true,
-      channelTitle:
-        result.data.items?.[0]?.snippet?.title || 'Connected'
+      channelTitle: result.data.items?.[0]?.snippet?.title || 'Connected'
     });
   } catch (error) {
     console.error('YouTube status error:', error);
@@ -121,26 +134,25 @@ app.get('/api/youtube/status', async (req, res) => {
   }
 });
 
-// Upload video to YouTube
 app.post(
   '/api/youtube/upload',
   upload.single('video'),
   async (req, res) => {
     if (!req.file) {
-      return res.status(400).json({
-        error: 'Video file required'
-      });
+      return res.status(400).json({ error: 'Video file required' });
     }
 
-    if (!req.session.tokens) {
+    const session = getSession(req);
+
+    if (!session) {
       fs.unlink(req.file.path, () => {});
       return res.status(401).json({
-        error: 'Connect YouTube first'
+        error: 'YouTube session missing. Connect your channel again.'
       });
     }
 
     try {
-      oauth.setCredentials(req.session.tokens);
+      oauth.setCredentials(session.tokens);
 
       const tags = String(req.body.tags || '')
         .split(',')
@@ -171,25 +183,26 @@ app.post(
         }
       });
 
+      session.tokens = oauth.credentials;
+
       res.json({
         ok: true,
         videoId: result.data.id,
         url: 'https://youtube.com/watch?v=' + result.data.id
       });
-
     } catch (error) {
       console.error('YouTube upload error:', error);
-
       res.status(500).json({
-        error: 'YouTube upload failed; check server logs'
+        error: 'YouTube upload failed. Check Render logs.'
       });
-
     } finally {
       fs.unlink(req.file.path, () => {});
     }
   }
 );
 
-app.listen(process.env.PORT || 3000, () => {
-  console.log('Karmesh AutoTube backend running');
+const PORT = process.env.PORT || 3000;
+
+app.listen(PORT, () => {
+  console.log('Karmesh AutoTube backend running on port ' + PORT);
 });

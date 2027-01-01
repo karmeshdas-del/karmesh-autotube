@@ -5,16 +5,13 @@ const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
 const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const { google } = require('googleapis');
 
 const app = express();
 app.set('trust proxy', 1);
 
-const FRONTEND_URL = (process.env.FRONTEND_URL || '')
-  .replace(/\/+$/, '');
-
+const FRONTEND_URL = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
 const FRONTEND_ORIGIN = FRONTEND_URL
   ? new URL(FRONTEND_URL).origin
   : '';
@@ -43,19 +40,23 @@ const oauth = new google.auth.OAuth2(
   process.env.GOOGLE_CALLBACK_URL
 );
 
+const sessions = new Map();
+const pendingStates = new Set();
+
 const scopes = [
   'https://www.googleapis.com/auth/youtube.upload',
   'https://www.googleapis.com/auth/youtube.readonly'
 ];
 
-// Temporary in-memory session storage
-const sessions = new Map();
-const pendingStates = new Set();
+// Log every incoming request
+app.use((req, res, next) => {
+  console.log(`[REQUEST] ${req.method} ${req.path}`);
+  next();
+});
 
 function getSession(req) {
   const id = req.get('x-autotube-session');
-  if (!id) return null;
-  return sessions.get(id) || null;
+  return id ? sessions.get(id) : null;
 }
 
 app.get('/', (req, res) => {
@@ -81,7 +82,7 @@ app.get('/auth/google/callback', async (req, res) => {
     const { code, state } = req.query;
 
     if (!code || !state || !pendingStates.has(state)) {
-      return res.status(400).send('Invalid Google authorization request.');
+      return res.status(400).send('Invalid authorization request');
     }
 
     pendingStates.delete(state);
@@ -89,17 +90,16 @@ app.get('/auth/google/callback', async (req, res) => {
     const { tokens } = await oauth.getToken(code);
     const sessionId = crypto.randomBytes(32).toString('hex');
 
-    sessions.set(sessionId, {
-      tokens,
-      createdAt: Date.now()
-    });
+    sessions.set(sessionId, { tokens });
+
+    console.log('[OAUTH] YouTube connected successfully');
 
     res.redirect(
       `${FRONTEND_URL}/?youtube=connected&session=${sessionId}`
     );
   } catch (error) {
-    console.error('Google authorization error:', error);
-    res.status(500).send('Google authorization failed. Check Render logs.');
+    console.error('[OAUTH ERROR]', error.message);
+    res.status(500).send('Google authorization failed');
   }
 });
 
@@ -121,38 +121,64 @@ app.get('/api/youtube/status', async (req, res) => {
       mine: true
     });
 
-    const updatedTokens = oauth.credentials;
-    session.tokens = updatedTokens;
+    session.tokens = oauth.credentials;
 
     res.json({
       connected: true,
       channelTitle: result.data.items?.[0]?.snippet?.title || 'Connected'
     });
   } catch (error) {
-    console.error('YouTube status error:', error);
+    console.error('[STATUS ERROR]', error.message);
     res.status(401).json({ connected: false });
   }
 });
 
+// Upload route with detailed tracking
 app.post(
   '/api/youtube/upload',
-  upload.single('video'),
+  (req, res, next) => {
+    console.log('[UPLOAD 1] Upload request received');
+    console.log('[UPLOAD 2] Content length:', req.headers['content-length'] || 'unknown');
+    next();
+  },
+  (req, res, next) => {
+    upload.single('video')(req, res, (error) => {
+      if (error) {
+        console.error('[UPLOAD MULTER ERROR]', error.message);
+        return res.status(400).json({
+          error: 'Video receiving failed: ' + error.message
+        });
+      }
+      next();
+    });
+  },
   async (req, res) => {
+    console.log('[UPLOAD 3] File receiving step completed');
+
     if (!req.file) {
-      return res.status(400).json({ error: 'Video file required' });
+      console.error('[UPLOAD ERROR] No video file received');
+      return res.status(400).json({
+        error: 'Video file required'
+      });
     }
+
+    console.log('[UPLOAD 4] Video received:', req.file.originalname);
+    console.log('[UPLOAD 5] Video size:', req.file.size, 'bytes');
 
     const session = getSession(req);
 
     if (!session) {
+      console.error('[UPLOAD ERROR] YouTube session missing');
       fs.unlink(req.file.path, () => {});
       return res.status(401).json({
-        error: 'YouTube session missing. Connect your channel again.'
+        error: 'YouTube session missing. Connect again.'
       });
     }
 
     try {
       oauth.setCredentials(session.tokens);
+
+      console.log('[UPLOAD 6] Sending video to YouTube');
 
       const tags = String(req.body.tags || '')
         .split(',')
@@ -185,18 +211,28 @@ app.post(
 
       session.tokens = oauth.credentials;
 
+      console.log('[UPLOAD 7] YOUTUBE UPLOAD SUCCESS');
+      console.log('[UPLOAD VIDEO ID]', result.data.id);
+
       res.json({
         ok: true,
         videoId: result.data.id,
-        url: 'https://youtube.com/watch?v=' + result.data.id
+        url: 'https://www.youtube.com/watch?v=' + result.data.id
       });
+
     } catch (error) {
-      console.error('YouTube upload error:', error);
+      console.error('[UPLOAD YOUTUBE ERROR]', error.message);
+      console.error('[UPLOAD ERROR DETAILS]', error.response?.data || 'No extra details');
+
       res.status(500).json({
-        error: 'YouTube upload failed. Check Render logs.'
+        error: error.response?.data?.error?.message ||
+          error.message ||
+          'YouTube upload failed'
       });
+
     } finally {
       fs.unlink(req.file.path, () => {});
+      console.log('[UPLOAD 8] Temporary file cleanup completed');
     }
   }
 );

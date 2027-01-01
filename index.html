@@ -45,25 +45,62 @@
     <p>You approve before publishing</p>
   </section>
 
+  <!-- AI GENERATOR -->
+  <section class="panel" id="aiSection">
+    <h2>✨ AI Content Generator</h2>
+    <p>Generate YouTube titles, descriptions, tags and hashtags.</p>
+
+    <label for="aiTopic">Video topic</label>
+    <textarea id="aiTopic" rows="3"
+      placeholder="Example: Hanuman ji temple vlog, daily vlog, comedy short..."></textarea>
+
+    <label for="aiLanguage">Output language</label>
+    <select id="aiLanguage">
+      <option value="Hindi">Hindi</option>
+      <option value="Hinglish">Hinglish</option>
+      <option value="English">English</option>
+    </select>
+
+    <label for="aiType">Video type</label>
+    <select id="aiType">
+      <option value="YouTube Shorts">YouTube Shorts</option>
+      <option value="YouTube Video">YouTube Long Video</option>
+    </select>
+
+    <button id="generateAI">✨ Generate with AI</button>
+    <p id="aiMessage">Enter your video topic to get started.</p>
+
+    <div id="aiResults" style="display:none;">
+      <h3>Suggested Titles</h3>
+      <div id="aiTitles"></div>
+
+      <h3>Description</h3>
+      <textarea id="aiDescription" rows="5" readonly></textarea>
+      <button id="copyDescription">Copy Description</button>
+
+      <h3>Tags</h3>
+      <textarea id="aiTags" rows="3" readonly></textarea>
+      <button id="copyTags">Copy Tags</button>
+
+      <h3>Hashtags</h3>
+      <textarea id="aiHashtags" rows="3" readonly></textarea>
+      <button id="copyHashtags">Copy Hashtags</button>
+    </div>
+  </section>
+
+  <!-- VIDEO UPLOAD -->
   <section class="panel" id="uploadSection">
     <h2>Upload a Short</h2>
 
     <label for="video">Choose a video to upload</label>
-    <input
-      type="file"
-      id="video"
-      accept="video/mp4,video/quicktime,video/webm"
-    >
+    <input type="file" id="video"
+      accept="video/mp4,video/quicktime,video/webm">
 
     <p id="filename">No video selected</p>
 
     <label for="title">Video title</label>
-    <input
-      type="text"
-      id="title"
-      placeholder="Write an engaging title"
-      maxlength="100"
-    >
+    <input type="text" id="title"
+      placeholder="Write an engaging title" maxlength="100">
 
     <label for="visibility">Visibility</label>
     <select id="visibility">
@@ -73,21 +110,14 @@
     </select>
 
     <label for="description">Description</label>
-    <textarea
-      id="description"
-      rows="4"
-      placeholder="Add a description"
-    ></textarea>
+    <textarea id="description" rows="4"
+      placeholder="Add a description"></textarea>
 
     <label for="tags">Tags</label>
-    <input
-      type="text"
-      id="tags"
-      placeholder="shorts, vlog, entertainment"
-    >
+    <input type="text" id="tags"
+      placeholder="shorts, vlog, entertainment">
 
     <button id="upload" disabled>Upload video</button>
-
     <p id="message">Connect YouTube before publishing.</p>
   </section>
 
@@ -96,6 +126,7 @@
     <p>✓ Backend deployed</p>
     <p>✓ YouTube connection available</p>
     <p>✓ Upload dashboard ready</p>
+    <p>✓ AI Generator added</p>
   </section>
 
   <section class="panel">
@@ -106,11 +137,8 @@
   <section class="panel">
     <h2>Configuration</h2>
     <label for="backend">Backend URL</label>
-    <input
-      type="url"
-      id="backend"
-      placeholder="https://your-backend.onrender.com"
-    >
+    <input type="url" id="backend"
+      placeholder="https://your-backend.onrender.com">
     <button id="save">Save Backend URL</button>
   </section>
 
@@ -119,6 +147,5 @@
 <div id="toast" style="display:none;"></div>
 
 <script src="script.js"></script>
-
 </body>
 </html>

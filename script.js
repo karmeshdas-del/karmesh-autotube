@@ -24,20 +24,26 @@ function getBackend() {
 }
 
 function updateUploadButton() {
-  $("upload").disabled = isUploading || !sessionId || !selectedFile;
+  if ($("upload")) {
+    $("upload").disabled = isUploading || !sessionId || !selectedFile;
+  }
 }
 
 function setStatus(connected, channelTitle = "") {
-  $("status").textContent = connected
-    ? "Connected: " + channelTitle
-    : "Not connected";
+  if ($("status")) {
+    $("status").textContent = connected
+      ? "Connected: " + channelTitle
+      : "Not connected";
+  }
   updateUploadButton();
 }
 
 function saveBackend() {
   const value = $("backend").value.trim().replace(/\/+$/, "");
+
   try {
     if (new URL(value).protocol !== "https:") throw new Error();
+
     backend = value;
     localStorage.setItem("autotube_backend", backend);
     toast("Backend URL saved!");
@@ -74,7 +80,7 @@ async function checkConnection() {
       setStatus(false);
     }
   } catch (error) {
-    console.error(error);
+    console.error("Connection error:", error);
     setStatus(false);
   }
 }
@@ -137,25 +143,46 @@ async function generateAI() {
       clearTimeout(timeout);
     }
 
-    const data = await response.json();
+    // SAFE RESPONSE HANDLING
+    const rawResponse = await response.text();
+
+    let data;
+
+    try {
+      data = JSON.parse(rawResponse);
+    } catch {
+      console.error("Server returned:", rawResponse);
+
+      throw new Error(
+        "Server returned HTML instead of JSON. HTTP Status: " +
+        response.status +
+        ". Check Render backend route."
+      );
+    }
 
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || "AI generation failed.");
+      throw new Error(
+        data.error || "AI generation failed. HTTP " + response.status
+      );
+    }
+
+    if (!Array.isArray(data.titles)) {
+      throw new Error("AI returned invalid titles.");
     }
 
     $("aiTitles").replaceChildren();
 
-    (data.titles || []).forEach((title, index) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = (index + 1) + ". " + title;
+    data.titles.forEach((title, index) => {
+      const titleButton = document.createElement("button");
+      titleButton.type = "button";
+      titleButton.textContent = (index + 1) + ". " + title;
 
-      button.addEventListener("click", () => {
+      titleButton.addEventListener("click", () => {
         $("title").value = title;
         toast("Title selected!");
       });
 
-      $("aiTitles").appendChild(button);
+      $("aiTitles").appendChild(titleButton);
     });
 
     $("aiDescription").value = data.description || "";
@@ -164,6 +191,7 @@ async function generateAI() {
 
     $("aiResults").style.display = "block";
     $("aiMessage").textContent = "AI content generated successfully!";
+
     toast("AI content ready!");
 
   } catch (error) {
@@ -173,7 +201,8 @@ async function generateAI() {
 
     $("aiMessage").textContent = message;
     toast(message);
-    console.error("AI error:", error);
+
+    console.error("AI generation error:", error);
 
   } finally {
     button.disabled = false;
@@ -181,6 +210,7 @@ async function generateAI() {
   }
 }
 
+// COPY AI CONTENT
 async function copyField(id) {
   const value = $(id).value;
 
@@ -202,6 +232,7 @@ async function copyField(id) {
 function useAIContent() {
   $("description").value = $("aiDescription").value;
   $("tags").value = $("aiTags").value;
+
   toast("AI content added to upload form!");
 }
 
@@ -222,6 +253,7 @@ function uploadVideo() {
   }
 
   const formData = new FormData();
+
   formData.append("video", selectedFile);
   formData.append("title", title);
   formData.append("description", $("description").value);
@@ -243,6 +275,7 @@ function uploadVideo() {
   xhr.upload.onprogress = event => {
     if (event.lengthComputable) {
       const percent = Math.round(event.loaded / event.total * 100);
+
       $("upload").textContent = "Uploading " + percent + "%...";
       $("message").textContent = "Uploading video: " + percent + "%";
     }
@@ -271,13 +304,16 @@ function uploadVideo() {
       link.textContent = "Watch on YouTube";
       link.target = "_blank";
       link.rel = "noopener noreferrer";
+
       $("message").appendChild(link);
 
       selectedFile = null;
       $("video").value = "";
       $("filename").textContent = "No video selected";
       $("count").textContent = "0 videos";
+
       toast("YouTube upload successful!");
+
     } else {
       finishUpload(data.error || "Upload failed.");
       return;
@@ -309,6 +345,7 @@ function resetUpload() {
   updateUploadButton();
 }
 
+// START APPLICATION
 document.addEventListener("DOMContentLoaded", () => {
   $("backend").value = backend;
 
@@ -317,9 +354,17 @@ document.addEventListener("DOMContentLoaded", () => {
   $("upload").addEventListener("click", uploadVideo);
   $("generateAI").addEventListener("click", generateAI);
 
-  $("copyDescription").addEventListener("click", () => copyField("aiDescription"));
-  $("copyTags").addEventListener("click", () => copyField("aiTags"));
-  $("copyHashtags").addEventListener("click", () => copyField("aiHashtags"));
+  $("copyDescription").addEventListener("click", () => {
+    copyField("aiDescription");
+  });
+
+  $("copyTags").addEventListener("click", () => {
+    copyField("aiTags");
+  });
+
+  $("copyHashtags").addEventListener("click", () => {
+    copyField("aiHashtags");
+  });
 
   $("video").addEventListener("change", event => {
     selectedFile = event.target.files[0] || null;
@@ -333,16 +378,12 @@ document.addEventListener("DOMContentLoaded", () => {
     updateUploadButton();
   });
 
-  $("aiTitles").addEventListener("click", event => {
-    if (event.target.tagName === "BUTTON") {
-      $("title").value = event.target.textContent.replace(/^\d+\.\s*/, "");
-    }
-  });
-
   const useButton = document.createElement("button");
+
   useButton.textContent = "Use AI Content in Upload Form";
   useButton.type = "button";
   useButton.addEventListener("click", useAIContent);
+
   $("aiResults").appendChild(useButton);
 
   handleGoogleCallback();

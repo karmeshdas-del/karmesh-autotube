@@ -1,1 +1,195 @@
-require('dotenv').config();const express=require('express'),cors=require('cors'),session=require('express-session'),multer=require('multer'),fs=require('fs'),{google}=require('googleapis');const app=express(),upload=multer({dest:'uploads/',limits:{fileSize:256*1024*1024}});app.use(cors({origin:process.env.FRONTEND_URL,credentials:true}));app.use(express.json());app.use(session({secret:process.env.SESSION_SECRET||'replace-this',resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:true,sameSite:'none'}}));const oauth=new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID,process.env.GOOGLE_CLIENT_SECRET,process.env.GOOGLE_CALLBACK_URL);const scopes=['https://www.googleapis.com/auth/youtube.upload','https://www.googleapis.com/auth/youtube.readonly'];app.get('/',(q,s)=>s.json({app:'Karmesh AutoTube',ok:true}));app.get('/auth/youtube',(q,s)=>s.redirect(oauth.generateAuthUrl({access_type:'offline',prompt:'consent',scope:scopes})));app.get('/auth/google/callback',async(q,s)=>{try{const {tokens}=await oauth.getToken(q.query.code);q.session.tokens=tokens;s.redirect(process.env.FRONTEND_URL+'/?youtube=connected')}catch(e){s.status(500).send('Google authorization failed')}});app.get('/api/youtube/status',async(q,s)=>{if(!q.session.tokens)return s.json({connected:false});oauth.setCredentials(q.session.tokens);try{const r=await google.youtube({version:'v3',auth:oauth}).channels.list({part:['snippet'],mine:true});s.json({connected:true,channelTitle:r.data.items?.[0]?.snippet?.title||'Connected'})}catch(e){s.status(401).json({connected:false})}});app.post('/api/youtube/upload',upload.single('video'),async(q,s)=>{if(!q.file)return s.status(400).json({error:'Video file required'});if(!q.session.tokens){fs.unlink(q.file.path,()=>{});return s.status(401).json({error:'Connect YouTube first'})}try{oauth.setCredentials(q.session.tokens);const tags=String(q.body.tags||'').split(',').map(x=>x.trim()).filter(Boolean);const r=await google.youtube({version:'v3',auth:oauth}).videos.insert({part:['snippet','status'],requestBody:{snippet:{title:String(q.body.title||'Untitled').slice(0,100),description:q.body.description||'',tags,categoryId:'22'},status:{privacyStatus:['private','unlisted','public'].includes(q.body.privacyStatus)?q.body.privacyStatus:'private'}},media:{body:fs.createReadStream(q.file.path)}});s.json({ok:true,videoId:r.data.id,url:'https://youtube.com/watch?v='+r.data.id})}catch(e){console.error(e);s.status(500).json({error:'YouTube upload failed; check server logs'})}finally{fs.unlink(q.file.path,()=>{})}});app.listen(process.env.PORT||3000,()=>console.log('AutoTube backend running'));
+
+require('dotenv').config();
+
+const express = require('express');
+const cors = require('cors');
+const session = require('express-session');
+const multer = require('multer');
+const fs = require('fs');
+const { google } = require('googleapis');
+
+const app = express();
+
+app.set('trust proxy', 1);
+
+if (!fs.existsSync('uploads')) {
+  fs.mkdirSync('uploads');
+}
+
+const upload = multer({
+  dest: 'uploads/',
+  limits: { fileSize: 256 * 1024 * 1024 }
+});
+
+app.use(cors({
+  origin: process.env.FRONTEND_URL,
+  credentials: true
+}));
+
+app.use(express.json());
+
+app.use(session({
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none'
+  }
+}));
+
+const oauth = new google.auth.OAuth2(
+  process.env.GOOGLE_CLIENT_ID,
+  process.env.GOOGLE_CLIENT_SECRET,
+  process.env.GOOGLE_CALLBACK_URL
+);
+
+const scopes = [
+  'https://www.googleapis.com/auth/youtube.upload',
+  'https://www.googleapis.com/auth/youtube.readonly'
+];
+
+app.get('/', (req, res) => {
+  res.json({
+    app: 'Karmesh AutoTube',
+    ok: true
+  });
+});
+
+// Google Login: both URLs supported
+app.get(['/auth/google', '/auth/youtube'], (req, res) => {
+  const url = oauth.generateAuthUrl({
+    access_type: 'offline',
+    prompt: 'consent',
+    scope: scopes
+  });
+
+  res.redirect(url);
+});
+
+// Google OAuth callback
+app.get('/auth/google/callback', async (req, res) => {
+  try {
+    if (!req.query.code) {
+      return res.status(400).send('Google authorization code missing');
+    }
+
+    const { tokens } = await oauth.getToken(req.query.code);
+
+    req.session.tokens = tokens;
+
+    req.session.save((err) => {
+      if (err) {
+        console.error(err);
+        return res.status(500).send('Session save failed');
+      }
+
+      res.redirect(process.env.FRONTEND_URL + '/?youtube=connected');
+    });
+  } catch (error) {
+    console.error('Google authorization error:', error);
+    res.status(500).send('Google authorization failed');
+  }
+});
+
+// YouTube connection status
+app.get('/api/youtube/status', async (req, res) => {
+  if (!req.session.tokens) {
+    return res.json({ connected: false });
+  }
+
+  oauth.setCredentials(req.session.tokens);
+
+  try {
+    const result = await google.youtube({
+      version: 'v3',
+      auth: oauth
+    }).channels.list({
+      part: ['snippet'],
+      mine: true
+    });
+
+    res.json({
+      connected: true,
+      channelTitle:
+        result.data.items?.[0]?.snippet?.title || 'Connected'
+    });
+  } catch (error) {
+    console.error('YouTube status error:', error);
+    res.status(401).json({ connected: false });
+  }
+});
+
+// Upload video to YouTube
+app.post(
+  '/api/youtube/upload',
+  upload.single('video'),
+  async (req, res) => {
+    if (!req.file) {
+      return res.status(400).json({
+        error: 'Video file required'
+      });
+    }
+
+    if (!req.session.tokens) {
+      fs.unlink(req.file.path, () => {});
+      return res.status(401).json({
+        error: 'Connect YouTube first'
+      });
+    }
+
+    try {
+      oauth.setCredentials(req.session.tokens);
+
+      const tags = String(req.body.tags || '')
+        .split(',')
+        .map(tag => tag.trim())
+        .filter(Boolean);
+
+      const result = await google.youtube({
+        version: 'v3',
+        auth: oauth
+      }).videos.insert({
+        part: ['snippet', 'status'],
+        requestBody: {
+          snippet: {
+            title: String(req.body.title || 'Untitled').slice(0, 100),
+            description: req.body.description || '',
+            tags,
+            categoryId: '22'
+          },
+          status: {
+            privacyStatus: ['private', 'unlisted', 'public']
+              .includes(req.body.privacyStatus)
+              ? req.body.privacyStatus
+              : 'private'
+          }
+        },
+        media: {
+          body: fs.createReadStream(req.file.path)
+        }
+      });
+
+      res.json({
+        ok: true,
+        videoId: result.data.id,
+        url: 'https://youtube.com/watch?v=' + result.data.id
+      });
+
+    } catch (error) {
+      console.error('YouTube upload error:', error);
+
+      res.status(500).json({
+        error: 'YouTube upload failed; check server logs'
+      });
+
+    } finally {
+      fs.unlink(req.file.path, () => {});
+    }
+  }
+);
+
+app.listen(process.env.PORT || 3000, () => {
+  console.log('Karmesh AutoTube backend running');
+});

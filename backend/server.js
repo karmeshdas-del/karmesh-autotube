@@ -17,7 +17,7 @@ const FRONTEND_ORIGIN = FRONTEND_URL ? new URL(FRONTEND_URL).origin : '';
 
 app.use(cors({
   origin: FRONTEND_ORIGIN,
-  allowedHeaders: ['Content-Type', 'x-autotube-session'],
+  allowedHeaders: ['Content-Type', 'x-autotube-session', 'x-upload-offset'],
   methods: ['GET', 'POST', 'OPTIONS']
 }));
 
@@ -90,6 +90,83 @@ function getYouTube(session) {
     version: 'v3',
     auth: oauth
   });
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// GEMINI API REQUEST WITH AUTOMATIC RETRY
+async function callGeminiWithRetry(apiKey, requestBody) {
+  let lastError = 'Gemini request failed.';
+
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      console.log(`[GEMINI] Attempt ${attempt}/4`);
+
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify(requestBody),
+          signal: AbortSignal.timeout(180000)
+        }
+      );
+
+      const responseText = await response.text();
+
+      let data;
+
+      try {
+        data = JSON.parse(responseText);
+      } catch {
+        data = {};
+      }
+
+      if (response.ok) {
+        return data;
+      }
+
+      lastError = data.error?.message || 'Gemini request failed.';
+      const retryable = [429, 500, 502, 503, 504].includes(response.status);
+
+      if (!retryable || attempt === 4) {
+        const error = new Error(lastError);
+        error.status = response.status;
+        throw error;
+      }
+
+      console.log(
+        `[GEMINI] Temporary error ${response.status}. Retrying...`
+      );
+
+    } catch (error) {
+      lastError = error.message || lastError;
+
+      const status = error.status;
+      const retryable = !status || [429, 500, 502, 503, 504].includes(status);
+
+      if (!retryable || attempt === 4) {
+        throw error;
+      }
+
+      console.log(`[GEMINI] Attempt ${attempt} failed: ${lastError}`);
+    }
+
+    const delay = Math.min(
+      5000 * Math.pow(2, attempt - 1),
+      20000
+    );
+
+    console.log(`[GEMINI] Waiting ${delay}ms before retry`);
+    await sleep(delay);
+  }
+
+  throw new Error(lastError);
 }
 
 // HEALTH CHECK
@@ -213,31 +290,13 @@ Return only JSON:
 Do not invent facts. Hashtags must start with #.
 `;
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.7
-          }
-        })
+    const data = await callGeminiWithRetry(apiKey, {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.7
       }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: data.error?.message || 'Gemini request failed.'
-      });
-    }
+    });
 
     const generatedText = data.candidates?.[0]?.content?.parts
       ?.map(part => part.text || '')
@@ -250,13 +309,13 @@ Do not invent facts. Hashtags must start with #.
   } catch (error) {
     console.error('[AI ERROR]', error);
 
-    res.status(500).json({
+    res.status(error.status || 500).json({
       error: error.message || 'AI generation failed.'
     });
   }
 });
 
-// AI VIDEO ANALYZER
+// AI VIDEO ANALYZER WITH AUTOMATIC RETRY
 app.post(
   '/api/ai/analyze',
   (req, res, next) => {
@@ -315,45 +374,33 @@ Return only JSON:
 
       const videoBuffer = fs.readFileSync(filePath);
 
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey
-          },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                {
-                  inline_data: {
-                    mime_type: req.file.mimetype,
-                    data: videoBuffer.toString('base64')
-                  }
-                },
-                { text: prompt }
-              ]
-            }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.5
-            }
-          })
+      const data = await callGeminiWithRetry(apiKey, {
+        contents: [{
+          parts: [
+            {
+              inline_data: {
+                mime_type: req.file.mimetype,
+                data: videoBuffer.toString('base64')
+              }
+            },
+            { text: prompt }
+          ]
+        }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.5
         }
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        return res.status(response.status).json({
-          error: data.error?.message || 'Video analysis failed.'
-        });
-      }
+      });
 
       const generatedText = data.candidates?.[0]?.content?.parts
         ?.map(part => part.text || '')
         .join('');
+
+      if (!generatedText) {
+        return res.status(502).json({
+          error: 'Gemini returned an empty analysis. Please try again.'
+        });
+      }
 
       const result = parseAIJSON(generatedText);
 
@@ -369,7 +416,7 @@ Return only JSON:
     } catch (error) {
       console.error('[ANALYZER ERROR]', error);
 
-      res.status(500).json({
+      res.status(error.status || 500).json({
         error: error.message || 'Video analysis failed.'
       });
     } finally {

@@ -10,7 +10,7 @@
 <body>
 
 <header class="header">
-  <h2>🅺 Karmesh AutoTube</h2>
+  <h2>Karmesh AutoTube</h2>
   <p>CREATOR WORKSPACE</p>
 </header>
 
@@ -23,7 +23,7 @@
       <small>WELCOME BACK</small>
       <h2>Let's grow your channel.</h2>
       <p>Prepare, manage and publish YouTube Shorts from one place.</p>
-      <button id="connect">▶ Connect YouTube</button>
+      <button id="connect">Connect YouTube</button>
     </div>
   </section>
 
@@ -45,7 +45,7 @@
     <p>You approve before publishing</p>
   </section>
 
-  <!-- AI GENERATOR -->
+  <!-- AI CONTENT GENERATOR -->
   <section class="panel" id="aiSection">
     <h2>✨ AI Content Generator</h2>
     <p>Generate YouTube titles, descriptions, tags and hashtags.</p>
@@ -88,6 +88,60 @@
     </div>
   </section>
 
+  <!-- AI VIDEO ANALYZER -->
+  <section class="panel" id="analyzerSection">
+    <h2>🎬 AI Video Analyzer</h2>
+    <p>Select a video and let AI understand its content and prepare YouTube metadata.</p>
+
+    <label for="analyzerVideo">Choose your video</label>
+    <input
+      type="file"
+      id="analyzerVideo"
+      accept="video/mp4,video/quicktime,video/webm,video/*"
+    >
+
+    <p id="analyzerFilename">No video selected</p>
+
+    <label for="analyzerLanguage">Output language</label>
+    <select id="analyzerLanguage">
+      <option value="Hindi">Hindi</option>
+      <option value="Hinglish">Hinglish</option>
+      <option value="English">English</option>
+    </select>
+
+    <label for="analyzerType">Video type</label>
+    <select id="analyzerType">
+      <option value="YouTube Shorts">YouTube Shorts</option>
+      <option value="YouTube Video">YouTube Long Video</option>
+    </select>
+
+    <button id="analyzeVideo">🔍 Analyze Video with AI</button>
+
+    <p id="analyzerMessage">Choose a video to begin analysis.</p>
+
+    <div id="analyzerResults" style="display:none;">
+      <h3>What AI understood</h3>
+      <textarea id="analyzerSummary" rows="5" readonly></textarea>
+
+      <h3>Suggested Titles</h3>
+      <div id="analyzerTitles"></div>
+
+      <h3>Description</h3>
+      <textarea id="analyzerDescription" rows="5" readonly></textarea>
+      <button id="copyAnalyzerDescription">Copy Description</button>
+
+      <h3>Tags</h3>
+      <textarea id="analyzerTags" rows="3" readonly></textarea>
+      <button id="copyAnalyzerTags">Copy Tags</button>
+
+      <h3>Hashtags</h3>
+      <textarea id="analyzerHashtags" rows="3" readonly></textarea>
+      <button id="copyAnalyzerHashtags">Copy Hashtags</button>
+
+      <button id="useAnalyzerContent">Use AI Content in Upload Form</button>
+    </div>
+  </section>
+
   <!-- VIDEO UPLOAD -->
   <section class="panel" id="uploadSection">
     <h2>Upload a Short</h2>
@@ -127,6 +181,7 @@
     <p>✓ YouTube connection available</p>
     <p>✓ Upload dashboard ready</p>
     <p>✓ AI Generator added</p>
+    <p>✓ AI Video Analyzer interface added</p>
   </section>
 
   <section class="panel">

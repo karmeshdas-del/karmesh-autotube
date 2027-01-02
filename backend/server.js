@@ -48,6 +48,8 @@ const scopes = [
   'https://www.googleapis.com/auth/youtube.readonly'
 ];
 
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+
 app.use((req, res, next) => {
   console.log(`[REQUEST] ${req.method} ${req.path}`);
   next();
@@ -58,10 +60,34 @@ function getSession(req) {
   return id ? sessions.get(id) : null;
 }
 
+function getGeminiKey() {
+  return process.env.GEMINI_API_KEY;
+}
+
+function parseAIJSON(text) {
+  const cleaned = String(text || '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  return JSON.parse(cleaned);
+}
+
+function removeTempFile(path) {
+  if (path) {
+    fs.unlink(path, () => {});
+  }
+}
+
 app.get('/', (req, res) => {
-  res.json({ app: 'Karmesh AutoTube', ok: true });
+  res.json({
+    app: 'Karmesh AutoTube',
+    ok: true
+  });
 });
 
+// GOOGLE YOUTUBE LOGIN
 app.get(['/auth/google', '/auth/youtube'], (req, res) => {
   const state = crypto.randomBytes(24).toString('hex');
   pendingStates.add(state);
@@ -96,12 +122,14 @@ app.get('/auth/google/callback', async (req, res) => {
     res.redirect(
       `${FRONTEND_URL}/?youtube=connected&session=${sessionId}`
     );
+
   } catch (error) {
     console.error('[OAUTH ERROR]', error.message);
     res.status(500).send('Google authorization failed');
   }
 });
 
+// YOUTUBE CONNECTION STATUS
 app.get('/api/youtube/status', async (req, res) => {
   const session = getSession(req);
 
@@ -126,6 +154,7 @@ app.get('/api/youtube/status', async (req, res) => {
       connected: true,
       channelTitle: result.data.items?.[0]?.snippet?.title || 'Connected'
     });
+
   } catch (error) {
     console.error('[STATUS ERROR]', error.message);
     res.status(401).json({ connected: false });
@@ -143,7 +172,7 @@ app.post('/api/ai/generate', async (req, res) => {
       });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = getGeminiKey();
 
     if (!apiKey) {
       return res.status(500).json({
@@ -189,10 +218,8 @@ Rules:
 - Do not include markdown fences.
 `;
 
-    const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
       {
         method: 'POST',
         headers: {
@@ -215,15 +242,15 @@ Rules:
 
     if (!response.ok) {
       console.error('[GEMINI ERROR]', data);
+
       return res.status(response.status).json({
         error: data.error?.message || 'Gemini API request failed.'
       });
     }
 
-    const generatedText =
-      data.candidates?.[0]?.content?.parts
-        ?.map(part => part.text || '')
-        .join('');
+    const generatedText = data.candidates?.[0]?.content?.parts
+      ?.map(part => part.text || '')
+      .join('');
 
     if (!generatedText) {
       return res.status(500).json({
@@ -231,7 +258,7 @@ Rules:
       });
     }
 
-    const result = JSON.parse(generatedText);
+    const result = parseAIJSON(generatedText);
 
     console.log('[AI] Content generated successfully');
 
@@ -249,6 +276,194 @@ Rules:
   }
 });
 
+// AI VIDEO ANALYZER
+app.post(
+  '/api/ai/analyze',
+  (req, res, next) => {
+    const session = getSession(req);
+
+    if (!session) {
+      return res.status(401).json({
+        error: 'Connect your YouTube channel first.'
+      });
+    }
+
+    next();
+  },
+  (req, res, next) => {
+    upload.single('video')(req, res, error => {
+      if (error) {
+        console.error('[ANALYZER UPLOAD ERROR]', error.message);
+
+        return res.status(400).json({
+          error: 'Video receiving failed: ' + error.message
+        });
+      }
+
+      next();
+    });
+  },
+  async (req, res) => {
+    let tempPath = req.file?.path;
+
+    try {
+      if (!req.file) {
+        return res.status(400).json({
+          error: 'Please select a video first.'
+        });
+      }
+
+      const apiKey = getGeminiKey();
+
+      if (!apiKey) {
+        return res.status(500).json({
+          error: 'Gemini API key is missing in Render.'
+        });
+      }
+
+      const mimeType = req.file.mimetype;
+
+      const supportedTypes = [
+        'video/mp4',
+        'video/quicktime',
+        'video/webm',
+        'video/mpeg',
+        'video/x-msvideo',
+        'video/x-flv',
+        'video/3gpp',
+        'video/x-ms-wmv'
+      ];
+
+      if (!supportedTypes.includes(mimeType)) {
+        return res.status(400).json({
+          error: 'Unsupported video format. Please select MP4, MOV or WEBM.'
+        });
+      }
+
+      console.log('[ANALYZER] Video received:', req.file.originalname);
+      console.log('[ANALYZER] Video size:', req.file.size);
+
+      const language = String(req.body.language || 'Hindi');
+      const type = String(req.body.type || 'YouTube Shorts');
+
+      const videoBuffer = fs.readFileSync(tempPath);
+      const base64Video = videoBuffer.toString('base64');
+
+      const prompt = `
+You are an expert YouTube video content analyst and SEO assistant.
+
+Watch and understand the uploaded video carefully, including its visual content and audio when available.
+
+Output language: ${language}
+Video type: ${type}
+
+Analyze only what is actually visible or audible.
+Do not invent people, places, events, dialogues or facts.
+
+Return ONLY valid JSON with exactly these fields:
+
+{
+  "summary": "Explain what happens in the video in the requested language.",
+  "titles": [
+    "5 accurate and engaging YouTube titles"
+  ],
+  "description": "A natural YouTube description based on the actual video.",
+  "tags": [
+    "15 relevant YouTube search tags"
+  ],
+  "hashtags": [
+    "10 relevant hashtags beginning with #"
+  ]
+}
+
+Rules:
+- Titles must match the actual video.
+- Do not make false claims or promises.
+- Description should be useful and engaging.
+- Tags should be relevant.
+- Hashtags must begin with #.
+- Return valid JSON only.
+- Do not include Markdown code fences.
+`;
+
+      console.log('[ANALYZER] Sending video to Gemini');
+
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                {
+                  inline_data: {
+                    mime_type: mimeType,
+                    data: base64Video
+                  }
+                },
+                {
+                  text: prompt
+                }
+              ]
+            }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.5
+            }
+          })
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        console.error('[ANALYZER GEMINI ERROR]', data);
+
+        return res.status(response.status).json({
+          error: data.error?.message || 'Gemini video analysis failed.'
+        });
+      }
+
+      const generatedText = data.candidates?.[0]?.content?.parts
+        ?.map(part => part.text || '')
+        .join('');
+
+      if (!generatedText) {
+        return res.status(500).json({
+          error: 'Gemini returned an empty video analysis.'
+        });
+      }
+
+      const result = parseAIJSON(generatedText);
+
+      console.log('[ANALYZER] Video analysis completed successfully');
+
+      res.json({
+        ok: true,
+        summary: result.summary || '',
+        titles: result.titles || [],
+        description: result.description || '',
+        tags: result.tags || [],
+        hashtags: result.hashtags || []
+      });
+
+    } catch (error) {
+      console.error('[ANALYZER ERROR]', error);
+
+      res.status(500).json({
+        error: error.message || 'Video analysis failed.'
+      });
+
+    } finally {
+      removeTempFile(tempPath);
+    }
+  }
+);
+
 // YOUTUBE VIDEO UPLOAD
 app.post(
   '/api/youtube/upload',
@@ -264,10 +479,12 @@ app.post(
     upload.single('video')(req, res, error => {
       if (error) {
         console.error('[UPLOAD MULTER ERROR]', error.message);
+
         return res.status(400).json({
           error: 'Video receiving failed: ' + error.message
         });
       }
+
       next();
     });
   },
@@ -275,20 +492,16 @@ app.post(
     console.log('[UPLOAD 3] File receiving step completed');
 
     if (!req.file) {
-      console.error('[UPLOAD ERROR] No video file received');
       return res.status(400).json({
         error: 'Video file required'
       });
     }
 
-    console.log('[UPLOAD 4] Video received:', req.file.originalname);
-    console.log('[UPLOAD 5] Video size:', req.file.size, 'bytes');
-
     const session = getSession(req);
 
     if (!session) {
-      console.error('[UPLOAD ERROR] YouTube session missing');
-      fs.unlink(req.file.path, () => {});
+      removeTempFile(req.file.path);
+
       return res.status(401).json({
         error: 'YouTube session missing. Connect again.'
       });
@@ -297,7 +510,8 @@ app.post(
     try {
       oauth.setCredentials(session.tokens);
 
-      console.log('[UPLOAD 6] Sending video to YouTube');
+      console.log('[UPLOAD 4] Video received:', req.file.originalname);
+      console.log('[UPLOAD 5] Sending video to YouTube');
 
       const tags = String(req.body.tags || '')
         .split(',')
@@ -330,7 +544,7 @@ app.post(
 
       session.tokens = oauth.credentials;
 
-      console.log('[UPLOAD 7] YOUTUBE UPLOAD SUCCESS');
+      console.log('[UPLOAD 6] YOUTUBE UPLOAD SUCCESS');
       console.log('[UPLOAD VIDEO ID]', result.data.id);
 
       res.json({
@@ -341,10 +555,6 @@ app.post(
 
     } catch (error) {
       console.error('[UPLOAD YOUTUBE ERROR]', error.message);
-      console.error(
-        '[UPLOAD ERROR DETAILS]',
-        error.response?.data || 'No extra details'
-      );
 
       res.status(500).json({
         error: error.response?.data?.error?.message ||
@@ -353,8 +563,8 @@ app.post(
       });
 
     } finally {
-      fs.unlink(req.file.path, () => {});
-      console.log('[UPLOAD 8] Temporary file cleanup completed');
+      removeTempFile(req.file.path);
+      console.log('[UPLOAD 7] Temporary file cleanup completed');
     }
   }
 );

@@ -10,8 +10,12 @@ let analyzerFile = null;
 let isUploading = false;
 let isAnalyzing = false;
 
+const CHUNK_SIZE = 5 * 1024 * 1024;
+const MAX_RETRIES = 8;
+
 function toast(message) {
   const box = $("toast");
+
   if (box) {
     box.textContent = message;
     box.style.display = "block";
@@ -35,6 +39,7 @@ function setStatus(connected, channelTitle = "") {
   $("status").textContent = connected
     ? "Connected: " + channelTitle
     : "Not connected";
+
   updateUploadButton();
 }
 
@@ -46,6 +51,7 @@ function saveBackend() {
 
     backend = value;
     localStorage.setItem("autotube_backend", backend);
+
     toast("Backend URL saved!");
     checkConnection();
   } catch {
@@ -67,7 +73,9 @@ async function checkConnection() {
     const response = await fetch(
       getBackend() + "/api/youtube/status",
       {
-        headers: { "x-autotube-session": sessionId },
+        headers: {
+          "x-autotube-session": sessionId
+        },
         cache: "no-store"
       }
     );
@@ -91,6 +99,7 @@ function handleGoogleCallback() {
 
   if (params.get("youtube") === "connected" && newSession) {
     sessionId = newSession;
+
     localStorage.setItem("autotube_session", sessionId);
 
     history.replaceState({}, document.title, location.pathname);
@@ -105,10 +114,15 @@ async function readJSON(response) {
     return JSON.parse(raw);
   } catch {
     console.error("Server response:", raw);
+
     throw new Error(
-      "Server returned invalid response. HTTP " + response.status
+      "Invalid server response. HTTP " + response.status
     );
   }
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 // AI CONTENT GENERATOR
@@ -127,6 +141,7 @@ async function generateAI() {
   }
 
   const button = $("generateAI");
+
   button.disabled = true;
   button.textContent = "Generating...";
   $("aiMessage").textContent = "AI is preparing your content...";
@@ -166,6 +181,7 @@ async function generateAI() {
 
     (data.titles || []).forEach((title, index) => {
       const button = document.createElement("button");
+
       button.type = "button";
       button.textContent = (index + 1) + ". " + title;
 
@@ -183,6 +199,7 @@ async function generateAI() {
 
     $("aiResults").style.display = "block";
     $("aiMessage").textContent = "AI content generated successfully!";
+
     toast("AI content ready!");
 
   } catch (error) {
@@ -192,6 +209,7 @@ async function generateAI() {
 
     $("aiMessage").textContent = message;
     toast(message);
+
     console.error("AI error:", error);
 
   } finally {
@@ -222,6 +240,7 @@ async function copyField(id) {
 function useAIContent() {
   $("description").value = $("aiDescription").value;
   $("tags").value = $("aiTags").value;
+
   toast("AI content added to upload form!");
 }
 
@@ -240,11 +259,12 @@ async function analyzeVideo() {
   }
 
   const button = $("analyzeVideo");
-  button.disabled = true;
+
   isAnalyzing = true;
+  button.disabled = true;
   button.textContent = "Analyzing video...";
-  $("analyzerMessage").textContent =
-    "Uploading video to AI. Please wait...";
+
+  $("analyzerMessage").textContent = "AI is analyzing your video...";
   $("analyzerResults").style.display = "none";
 
   try {
@@ -287,6 +307,7 @@ async function analyzeVideo() {
 
     (data.titles || []).forEach((title, index) => {
       const titleButton = document.createElement("button");
+
       titleButton.type = "button";
       titleButton.textContent = (index + 1) + ". " + title;
 
@@ -303,18 +324,18 @@ async function analyzeVideo() {
     $("analyzerHashtags").value = (data.hashtags || []).join(" ");
 
     $("analyzerResults").style.display = "block";
-    $("analyzerMessage").textContent =
-      "Video analyzed successfully!";
+    $("analyzerMessage").textContent = "Video analyzed successfully!";
 
     toast("AI Video Analysis completed!");
 
   } catch (error) {
     const message = error.name === "AbortError"
-      ? "Video analysis timed out. Try a shorter video."
+      ? "Video analysis timed out."
       : error.message;
 
     $("analyzerMessage").textContent = message;
     toast(message);
+
     console.error("Analyzer error:", error);
 
   } finally {
@@ -331,8 +352,66 @@ function useAnalyzerContent() {
   toast("Analyzed content added to upload form!");
 }
 
-// YOUTUBE VIDEO UPLOAD
-function uploadVideo() {
+// RESUMABLE UPLOAD HELPERS
+async function apiJSON(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      "x-autotube-session": sessionId,
+      ...(options.headers || {})
+    }
+  });
+
+  const data = await readJSON(response);
+
+  if (!response.ok || data.ok === false) {
+    const error = new Error(
+      data.error || "Upload request failed."
+    );
+
+    error.status = response.status;
+    error.data = data;
+
+    throw error;
+  }
+
+  return data;
+}
+
+async function retryRequest(callback, label) {
+  let lastError;
+
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      return await callback();
+    } catch (error) {
+      lastError = error;
+
+      if (error.status === 400 ||
+          error.status === 401 ||
+          error.status === 404 ||
+          error.status === 413) {
+        throw error;
+      }
+
+      if (attempt === MAX_RETRIES) break;
+
+      const delay = Math.min(2000 * attempt, 10000);
+
+      $("message").textContent =
+        label + " connection interrupted. Retrying " +
+        attempt + "/" + MAX_RETRIES + "...";
+
+      toast("Connection interrupted. Retrying upload...");
+
+      await sleep(delay);
+    }
+  }
+
+  throw lastError || new Error("Upload failed after retries.");
+}
+
+async function uploadVideo() {
   if (isUploading) return;
 
   if (!sessionId || !selectedFile) {
@@ -347,99 +426,147 @@ function uploadVideo() {
     return;
   }
 
-  const formData = new FormData();
-
-  formData.append("video", selectedFile);
-  formData.append("title", title);
-  formData.append("description", $("description").value);
-  formData.append("tags", $("tags").value);
-  formData.append("privacyStatus", $("visibility").value);
-
-  const xhr = new XMLHttpRequest();
+  if (selectedFile.size > 256 * 1024 * 1024) {
+    toast("Maximum video size is 256 MB.");
+    return;
+  }
 
   isUploading = true;
   updateUploadButton();
 
-  $("upload").textContent = "Uploading 0%...";
-  $("message").textContent = "Starting upload...";
+  const button = $("upload");
+  button.textContent = "Preparing upload...";
 
-  xhr.open("POST", getBackend() + "/api/youtube/upload");
-  xhr.timeout = 600000;
-  xhr.setRequestHeader("x-autotube-session", sessionId);
+  let uploadId = null;
 
-  xhr.upload.onprogress = event => {
-    if (event.lengthComputable) {
-      const percent = Math.round(event.loaded / event.total * 100);
-      $("upload").textContent = "Uploading " + percent + "%...";
-      $("message").textContent = "Uploading video: " + percent + "%";
-    }
-  };
+  try {
+    $("message").textContent = "Starting resumable upload...";
 
-  xhr.upload.onload = () => {
-    $("upload").textContent = "Processing on YouTube...";
-    $("message").textContent = "Waiting for YouTube...";
-  };
+    const start = await apiJSON(
+      getBackend() + "/api/youtube/upload/start",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          size: selectedFile.size,
+          title,
+          description: $("description").value,
+          tags: $("tags").value,
+          privacyStatus: $("visibility").value
+        })
+      }
+    );
 
-  xhr.onload = () => {
-    let data;
+    uploadId = start.uploadId;
 
-    try {
-      data = JSON.parse(xhr.responseText);
-    } catch {
-      finishUpload("Invalid server response.");
-      return;
-    }
-
-    if (xhr.status >= 200 && xhr.status < 300 && data.ok) {
-      $("message").textContent = "Video uploaded successfully! ";
-
-      const link = document.createElement("a");
-      link.href = data.url;
-      link.textContent = "Watch on YouTube";
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-
-      $("message").appendChild(link);
-
-      selectedFile = null;
-      $("video").value = "";
-      $("filename").textContent = "No video selected";
-      $("count").textContent = "0 videos";
-
-      toast("YouTube upload successful!");
-
-    } else {
-      finishUpload(data.error || "Upload failed.");
-      return;
+    if (!uploadId) {
+      throw new Error("Upload session was not created.");
     }
 
-    resetUpload();
-  };
+    let offset = Number(start.received || 0);
+    const chunkSize = Number(start.chunkSize || CHUNK_SIZE);
 
-  xhr.onerror = () => {
-    finishUpload("Network or CORS error. Check backend.");
-  };
+    while (offset < selectedFile.size) {
+      const end = Math.min(offset + chunkSize, selectedFile.size);
+      const chunk = selectedFile.slice(offset, end);
 
-  xhr.ontimeout = () => {
-    finishUpload("Upload timed out. Check YouTube and Render logs.");
-  };
+      button.textContent =
+        "Uploading " +
+        Math.round(offset / selectedFile.size * 100) +
+        "%...";
 
-  xhr.send(formData);
+      try {
+        const data = await retryRequest(
+          () => apiJSON(
+            getBackend() +
+            "/api/youtube/upload/chunk/" + uploadId,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "x-upload-offset": String(offset)
+              },
+              body: chunk
+            }
+          ),
+          "Video upload"
+        );
+
+        offset = Number(data.received);
+
+      } catch (error) {
+        if (error.status === 409 && error.data?.received !== undefined) {
+          offset = Number(error.data.received);
+          continue;
+        }
+
+        throw error;
+      }
+
+      const percent = Math.round(offset / selectedFile.size * 100);
+
+      button.textContent = "Uploading " + percent + "%...";
+      $("message").textContent =
+        "Video uploading: " + percent + "%";
+    }
+
+    button.textContent = "Publishing on YouTube...";
+    $("message").textContent =
+      "Video received. Sending to YouTube...";
+
+    const result = await retryRequest(
+      () => apiJSON(
+        getBackend() +
+        "/api/youtube/upload/" + uploadId + "/finish",
+        {
+          method: "POST"
+        }
+      ),
+      "YouTube publishing"
+    );
+
+    $("message").textContent = "Video uploaded successfully! ";
+
+    const link = document.createElement("a");
+
+    link.href = result.url;
+    link.textContent = "Watch on YouTube";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+
+    $("message").appendChild(link);
+
+    selectedFile = null;
+    $("video").value = "";
+    $("filename").textContent = "No video selected";
+    $("count").textContent = "0 videos";
+
+    toast("YouTube upload successful!");
+
+  } catch (error) {
+    console.error("UPLOAD ERROR:", error);
+
+    $("message").textContent =
+      error.message || "Video upload failed.";
+
+    toast(error.message || "Video upload failed.");
+
+    if (uploadId) {
+      $("message").textContent +=
+        " Upload session: " + uploadId +
+        ". Do not start another upload until this one is checked.";
+    }
+
+  } finally {
+    isUploading = false;
+    button.textContent = "Upload video";
+    updateUploadButton();
+  }
 }
 
-function finishUpload(message) {
-  $("message").textContent = message;
-  toast(message);
-  resetUpload();
-}
-
-function resetUpload() {
-  isUploading = false;
-  $("upload").textContent = "Upload video";
-  updateUploadButton();
-}
-
-// START APPLICATION
+// APPLICATION START
 document.addEventListener("DOMContentLoaded", () => {
   $("backend").value = backend;
 
@@ -499,6 +626,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("useAnalyzerContent").addEventListener("click", useAnalyzerContent);
 
   const useButton = document.createElement("button");
+
   useButton.textContent = "Use AI Content in Upload Form";
   useButton.type = "button";
   useButton.addEventListener("click", useAIContent);
